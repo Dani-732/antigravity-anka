@@ -250,8 +250,25 @@ interface PendingDraft {
   createdAt: string;
 }
 
+interface HostModelOption {
+  value: 'flash_lite' | 'flash' | 'pro' | 'inherit';
+  label: string;
+  shortLabel: string;
+  hint: string;
+}
+
+interface HostProfile {
+  kind: 'antigravity' | 'claude' | 'codex' | 'dsh' | 'generic';
+  displayName: string;
+  nativeSourceLabel: string;
+  nativeBadgePrefix: string;
+  models: HostModelOption[];
+  webUrl?: string;
+}
+
 interface UiState {
   activeThreadId: string;
+  hostProfile?: HostProfile;
   currentAccountId?: string;
   accounts?: AccountSummary[];
   isThreadOwner?: boolean;
@@ -614,9 +631,65 @@ function openFullEditor(opts: {
 
 const NATIVE_MODELS = ['flash_lite', 'flash', 'pro', 'inherit'] as const;
 
+const FALLBACK_HOST_PROFILE: HostProfile = {
+  kind: 'antigravity',
+  displayName: 'Antigravity',
+  nativeSourceLabel: '⚡ 反重力原生',
+  nativeBadgePrefix: '原生',
+  models: [
+    { value: 'flash_lite', label: 'flash_lite (轻量)', shortLabel: 'flash_lite', hint: 'flash_lite' },
+    { value: 'flash', label: 'flash (均衡)', shortLabel: 'flash', hint: 'flash' },
+    { value: 'pro', label: 'pro (强推理)', shortLabel: 'pro', hint: 'pro' },
+    { value: 'inherit', label: 'inherit (同主模型)', shortLabel: 'inherit', hint: 'inherit' },
+  ],
+};
+
+function getActiveHostProfile(): HostProfile {
+  return state?.hostProfile || FALLBACK_HOST_PROFILE;
+}
+
+let appliedHostKind: string | null = null;
+function applyHostProfileToSelects(profile: HostProfile) {
+  if (appliedHostKind === profile.kind) return;
+  appliedHostKind = profile.kind;
+  const fullSelectIds = ['route-reg-native', 'route-crowd-native', 'reg-route-native'];
+  for (const id of fullSelectIds) {
+    const sel = document.getElementById(id) as HTMLSelectElement | null;
+    if (!sel) continue;
+    const prev = sel.value || 'flash_lite';
+    sel.innerHTML = '';
+    for (const m of profile.models) {
+      const opt = document.createElement('option');
+      opt.value = m.value;
+      opt.textContent = m.label;
+      sel.appendChild(opt);
+    }
+    sel.value = prev;
+  }
+  const dmSelectIds = ['new-ai-model', 'autodm-model'];
+  for (const id of dmSelectIds) {
+    const sel = document.getElementById(id) as HTMLSelectElement | null;
+    if (!sel) continue;
+    const prev = sel.value || 'pro';
+    sel.innerHTML = '';
+    for (const m of profile.models.filter((x) => x.value !== 'inherit')) {
+      const opt = document.createElement('option');
+      opt.value = m.value;
+      opt.textContent = m.label;
+      sel.appendChild(opt);
+    }
+    sel.value = prev;
+  }
+}
+
 function formatRouteShort(target: RouteTarget | null | undefined, providers: SafeProviderView[]): string {
   if (!target) return '跟随默认';
-  if (target.kind === 'native') return `原生(${target.nativeModel || 'flash_lite'})`;
+  if (target.kind === 'native') {
+    const hp = getActiveHostProfile();
+    const nm = target.nativeModel || 'flash_lite';
+    const short = hp.models.find((m) => m.value === nm)?.shortLabel || nm;
+    return `${hp.nativeBadgePrefix}(${short})`;
+  }
   const p = providers.find((x) => x.id === target.providerId);
   if (!p) return '外部(未配置)';
   const modelName = target.model || p.defaultModel || p.cachedModels[0] || '未选模型';
@@ -637,7 +710,7 @@ function populateRouteSourceSelect(
   }
   const natOpt = document.createElement('option');
   natOpt.value = '__native__';
-  natOpt.textContent = '⚡ 反重力原生';
+  natOpt.textContent = getActiveHostProfile().nativeSourceLabel;
   sel.appendChild(natOpt);
   for (const p of providers) {
     const opt = document.createElement('option');
@@ -1657,18 +1730,58 @@ function render(nextState: UiState, scrollToBottom = false) {
 }
 
 // ---------------------------------------------------------------------------
-// Server Tool Caller
+// Server Tool Caller (supports both MCP App Host & Built-in Local Web Bridge)
 // ---------------------------------------------------------------------------
+interface WebBridgeConfig {
+  hostKind: string;
+  apiBase: string;
+}
+
+function getWebBridge(): WebBridgeConfig | null {
+  const w = window as unknown as { __ANKA_WEB_BRIDGE__?: WebBridgeConfig };
+  return w.__ANKA_WEB_BRIDGE__ || null;
+}
+
+async function rawCallServerTool(
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{
+  isError?: boolean;
+  content?: Array<{ type: string; text?: string }>;
+  structuredContent?: Record<string, unknown>;
+}> {
+  const bridge = getWebBridge();
+  if (bridge) {
+    const resp = await fetch(`${bridge.apiBase}/api/tool`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, arguments: args }),
+    });
+    return (await resp.json()) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text?: string }>;
+      structuredContent?: Record<string, unknown>;
+    };
+  }
+  return (await app.callServerTool({ name, arguments: args })) as {
+    isError?: boolean;
+    content?: Array<{ type: string; text?: string }>;
+    structuredContent?: Record<string, unknown>;
+  };
+}
+
 async function callAppTool(name: string, args: Record<string, unknown> = {}, scroll = false) {
   try {
-    const res = await app.callServerTool({ name, arguments: args });
+    const res = await rawCallServerTool(name, args);
     if (res.isError) {
       const msg = res.content?.find((c) => c.type === 'text')?.text || '操作失败';
       showToast(`错误：${msg}`);
       return null;
     }
     if (res.structuredContent && (res.structuredContent as Record<string, unknown>).thread) {
-      render(res.structuredContent as unknown as UiState, scroll);
+      const next = res.structuredContent as unknown as UiState;
+      if (next.hostProfile) applyHostProfileToSelects(next.hostProfile);
+      render(next, scroll);
     }
     return res;
   } catch (err) {
@@ -1678,6 +1791,25 @@ async function callAppTool(name: string, args: Record<string, unknown> = {}, scr
 }
 
 async function sendToConversation(text: string): Promise<boolean> {
+  const bridge = getWebBridge();
+  if (bridge) {
+    try {
+      await fetch(`${bridge.apiBase}/api/dispatch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text).catch(() => {});
+      }
+      const hp = getActiveHostProfile();
+      showToast(`📋 指令已入队并复制，粘贴给 ${hp.displayName} 对话即可执行`);
+      return true;
+    } catch (err) {
+      showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
   if (!canSendMessage) {
     showToast('当前视图不支持直接向对话发送指令');
     return false;
@@ -2536,12 +2668,17 @@ function bindEvents() {
     }
     if (wantNative) {
       if (canSendMessage) {
-        await sendToConversation(`[2ch面板] 请用 run_workflow 执行 chumin_wave.py 为串 ${tid} 召唤一波串民。`);
+        const hp = getActiveHostProfile();
+        const cmd =
+          hp.kind === 'antigravity'
+            ? `[2ch面板] 请用 run_workflow 执行 chumin_wave.py 为串 ${tid} 召唤一波串民。`
+            : `[2ch面板] 请先调 plan_chumin_wave 与 get_public_thread，再派发 chumin 子代理（按各任务的 hostModel）分波生成串 ${tid} 的回复，并调用 batch_post_chumin 写入。`;
+        await sendToConversation(cmd);
       } else if (!wantExt) {
-        showToast('当前路由为反重力原生，请在主对话中召唤串民');
+        showToast(`当前路由为 ${getActiveHostProfile().displayName} 宿主模型，请在主对话中召唤串民`);
       }
     } else if (!wantExt) {
-      showToast('请先在「⚙️ API」配置外部 API 或切换到反重力原生路由');
+      showToast(`请先在「⚙️ API」配置外部 API 或切换到 ${getActiveHostProfile().displayName} 宿主路由`);
     }
   };
 
@@ -3738,13 +3875,18 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function init() {
-  await app.connect();
-  const ctx = app.getHostContext();
-  if (ctx?.theme) applyThemeFromHost(ctx.theme);
-  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  const bridge = getWebBridge();
+  if (bridge) {
+    canSendMessage = true;
+  } else {
+    await app.connect();
+    const ctx = app.getHostContext();
+    if (ctx?.theme) applyThemeFromHost(ctx.theme);
+    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
-  const caps = app.getHostCapabilities() as Record<string, unknown> | undefined;
-  canSendMessage = Boolean(caps && caps.message);
+    const caps = app.getHostCapabilities() as Record<string, unknown> | undefined;
+    canSendMessage = Boolean(caps && caps.message);
+  }
 
   if (!state) {
     await callAppTool('app_get_state', {}, true);
@@ -3762,12 +3904,10 @@ async function init() {
     if (pollingInFlight || document.hidden) return;
     pollingInFlight = true;
     try {
-      const res = await app.callServerTool({
-        name: 'app_get_state',
-        arguments: { thread_id: state?.activeThreadId },
-      });
+      const res = await rawCallServerTool('app_get_state', { thread_id: state?.activeThreadId });
       const next = res.structuredContent as unknown as UiState | undefined;
       if (!next?.thread) return;
+      if (next.hostProfile) applyHostProfileToSelects(next.hostProfile);
       const prevDraftSig = getDraftList(state).map((d) => `${d.id}:${d.createdAt}`).join(',');
       const nextDraftSig = getDraftList(next).map((d) => `${d.id}:${d.createdAt}`).join(',');
       const changed =

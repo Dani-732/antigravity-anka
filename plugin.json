@@ -1,7 +1,7 @@
 {
   "name": "anka-2ch",
   "displayName": "2ch 安价跑团模拟器",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "2ch/5ch 与安科风格跑团/安价模拟器，含多串告示板、真随机骰点、AA 字符画库及串民调度。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

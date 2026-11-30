@@ -3,9 +3,16 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AaLibrary } from './aa-library.js';
+import {
+  HostKind,
+  getHostProfile,
+  mapModelForHost,
+  normalizeHostKind,
+} from './host-profile.js';
 import {
   DEFAULT_MAX_REGULAR_POOL,
   PERSONALITY_TEMPLATES,
@@ -77,6 +84,24 @@ const UI_HTML_PATH =
   getArg('--ui-html') ||
   process.env.ANKA_2CH_UI_HTML ||
   path.join(__dirname, 'board.html');
+
+const HOST_KIND: HostKind = normalizeHostKind(
+  getArg('--host') || process.env.ANKA_2CH_HOST || 'antigravity',
+);
+
+const REQUESTED_WEB_PORT_RAW =
+  getArg('--web-port') ??
+  process.env.ANKA_2CH_WEB_PORT ??
+  (HOST_KIND === 'antigravity' ? '0' : '43210');
+const REQUESTED_WEB_PORT = Math.max(0, parseInt(REQUESTED_WEB_PORT_RAW, 10) || 0);
+let activeWebUrl: string | undefined;
+
+interface HostDispatchEvent {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+const pendingHostEvents: HostDispatchEvent[] = [];
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
@@ -1191,6 +1216,7 @@ function buildUiState(store: StoreData, threadId?: string) {
 
   return {
     activeThreadId: thread.id,
+    hostProfile: getHostProfile(HOST_KIND, activeWebUrl),
     currentAccountId: currentAccount.id,
     accounts: accounts.map((a) => ({
       id: a.id,
@@ -2031,8 +2057,28 @@ const APP_ONLY_META = {
 
 const server = new McpServer({
   name: 'anka-2ch',
-  version: '0.4.0',
+  version: '0.5.0',
 });
+
+// Mirror all registered MCP tools for the built-in local HTTP Web UI bridge
+interface RegisteredHttpTool {
+  schema?: z.ZodTypeAny;
+  handler: (args: Record<string, unknown>) => Promise<unknown>;
+}
+const httpToolRegistry = new Map<string, RegisteredHttpTool>();
+const origRegisterTool = server.registerTool.bind(server);
+(server as unknown as { registerTool: (...args: unknown[]) => unknown }).registerTool = (
+  ...rawArgs: unknown[]
+) => {
+  const [name, config, handler] = rawArgs as [
+    string,
+    { inputSchema?: Record<string, z.ZodTypeAny> },
+    (args: Record<string, unknown>) => Promise<unknown>,
+  ];
+  const schema = config?.inputSchema ? z.object(config.inputSchema) : undefined;
+  httpToolRegistry.set(name, { schema, handler });
+  return (origRegisterTool as (...a: unknown[]) => unknown)(...rawArgs);
+};
 
 server.resource(
   'anka-2ch-board',
@@ -2080,14 +2126,40 @@ server.registerTool(
     const uiState = buildUiState(store, thread_id);
     const t = uiState.thread;
     const cfg = llmStore.load();
+    const webHint = activeWebUrl ? `\n🌐 本地 2ch Web 面板：${activeWebUrl}` : '';
     return {
       content: [
         {
           type: 'text',
-          text: `面板就绪：『${t.title}』（#${t.posts.length}楼｜共${uiState.threads.length}串｜常驻=${formatRouteLabel(cfg, cfg.routing.defaultRegular)}｜路人=${formatRouteLabel(cfg, cfg.routing.defaultCrowd)}）`,
+          text: `面板就绪：『${t.title}』（#${t.posts.length}楼｜共${uiState.threads.length}串｜常驻=${formatRouteLabel(cfg, cfg.routing.defaultRegular)}｜路人=${formatRouteLabel(cfg, cfg.routing.defaultCrowd)}）${webHint}`,
         },
       ],
       structuredContent: uiState as unknown as Record<string, unknown>,
+    };
+  },
+);
+
+server.registerTool(
+  'poll_board_events',
+  {
+    title: '读取 Web 面板待办指令',
+    description: '读取并清空用户在本地 Web 面板中点击触发的待执行指令（供 Claude Code / Codex / dsh 等无头或 CLI 宿主轮询使用）。',
+    inputSchema: { clear: z.boolean().default(true) },
+  },
+  async ({ clear }) => {
+    const events = [...pendingHostEvents];
+    if (clear) pendingHostEvents.length = 0;
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            events.length > 0
+              ? events.map((e) => `[${e.createdAt}] ${e.text}`).join('\n\n')
+              : '当前无待处理的面板指令。',
+        },
+      ],
+      structuredContent: { events } as unknown as Record<string, unknown>,
     };
   },
 );
@@ -2241,7 +2313,22 @@ server.registerTool(
     const thread = getThreadOrActive(store, thread_id);
     const llmCfg = llmStore.load();
     const plan = buildWavePlan(store, thread, llmCfg, max_regulars);
-    return { content: [{ type: 'text', text: JSON.stringify(plan, null, 2) }] };
+    const hostProfile = getHostProfile(HOST_KIND, activeWebUrl);
+    const enriched = {
+      ...plan,
+      host: {
+        kind: hostProfile.kind,
+        displayName: hostProfile.displayName,
+      },
+      waves: plan.waves.map((w) => ({
+        ...w,
+        members: w.members.map((m) => ({
+          ...m,
+          hostModel: m.executor === 'native' ? mapModelForHost(HOST_KIND, m.nativeModel) : undefined,
+        })),
+      })),
+    };
+    return { content: [{ type: 'text', text: JSON.stringify(enriched, null, 2) }] };
   },
 );
 
@@ -5456,6 +5543,103 @@ server.registerTool(
     };
   },
 );
+
+async function startLocalWebBridge(startPort: number): Promise<string | undefined> {
+  if (startPort <= 0) return undefined;
+
+  const createServer = () =>
+    http.createServer(async (req, res) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      if (req.method === 'GET' && (urlPath === '/' || urlPath === '/board.html')) {
+        let html = '<!doctype html><html><body><h3>board.html not built yet</h3></body></html>';
+        if (fs.existsSync(UI_HTML_PATH)) {
+          html = fs.readFileSync(UI_HTML_PATH, 'utf8');
+        }
+        const bridgeTag = `<script>window.__ANKA_WEB_BRIDGE__ = ${JSON.stringify({
+          hostKind: HOST_KIND,
+          apiBase: '',
+        })};</script>`;
+        html = html.includes('</head>') ? html.replace('</head>', `${bridgeTag}</head>`) : bridgeTag + html;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
+      if (req.method === 'POST' && urlPath === '/api/tool') {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+            name?: string;
+            arguments?: Record<string, unknown>;
+          };
+          const toolName = String(body.name || '').trim();
+          const reg = httpToolRegistry.get(toolName);
+          if (!reg) {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ isError: true, content: [{ type: 'text', text: `未知工具: ${toolName}` }] }));
+            return;
+          }
+          const rawArgs = body.arguments && typeof body.arguments === 'object' ? body.arguments : {};
+          const parsedArgs = reg.schema ? (reg.schema.parse(rawArgs) as Record<string, unknown>) : rawArgs;
+          const result = await reg.handler(parsedArgs);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ isError: true, content: [{ type: 'text', text: msg }] }));
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && urlPath === '/api/dispatch') {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { text?: string };
+          const text = String(body.text || '').trim();
+          if (text) {
+            pendingHostEvents.push({
+              id: `ev_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+              text,
+              createdAt: new Date().toISOString(),
+            });
+            if (pendingHostEvents.length > 30) pendingHostEvents.shift();
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, queued: pendingHostEvents.length }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: String(err) }));
+        }
+        return;
+      }
+
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+    });
+
+  for (let offset = 0; offset < 20; offset++) {
+    const port = startPort + offset;
+    const srv = createServer();
+    const bound = await new Promise<boolean>((resolve) => {
+      srv.once('error', () => resolve(false));
+      srv.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (bound) {
+      return `http://127.0.0.1:${port}`;
+    }
+  }
+  return undefined;
+}
+
+if (REQUESTED_WEB_PORT > 0) {
+  activeWebUrl = await startLocalWebBridge(REQUESTED_WEB_PORT);
+  if (activeWebUrl) {
+    console.error(`[anka-2ch] Local Web UI (${HOST_KIND}) listening at ${activeWebUrl}`);
+  }
+}
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
