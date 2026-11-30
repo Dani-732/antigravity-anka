@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2ch 安价跑团模拟器</title>
+  <style>
+/* __INLINE_CSS__ */
+  </style>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <button id="btn-toggle-view" class="btn btn-sm btn-board-nav" title="切换告示板目录 / 串内视图">📋 目录</button>
+        <select id="thread-select" class="thread-select" title="快速切换跑团串"></select>
+      </div>
+      <div class="top-bar-right">
+        <button id="btn-account-modal" class="btn btn-sm" title="当前 2ch 账号（按账号 ID 决定各串串主/串民权限）">👤 玩家1</button>
+        <button id="btn-draft-drawer" class="btn btn-sm" title="打开草稿箱侧边栏">📝 草稿箱 <span id="draft-count-badge" class="badge-count hidden">0</span></button>
+        <button id="btn-autodm-modal" class="btn btn-sm thread-only" title="纯 AI 导游自动连载与对话绑定">🤖 AI导游</button>
+        <button id="btn-regulars-drawer" class="btn btn-sm" title="AI 用户池（常驻ID / 跨串导游）与专属路由">👥 AI用户</button>
+        <button id="btn-llm-modal" class="btn btn-sm" title="API 提供商与功能路由">⚙️ API</button>
+        <button id="btn-toggle-translate" class="btn btn-sm thread-only" title="在中文译文与日文原文之间全局切换">🌐 译文</button>
+        <button id="btn-dm-only" class="btn btn-sm thread-only" title="只看导游主楼">只看导游</button>
+        <button id="btn-aa-zoom" class="btn btn-sm thread-only" title="切换 AA 字符画缩放">AA:100%</button>
+        <button id="btn-secret-drawer" class="btn btn-sm btn-secret thread-only" title="导游里设定与暗骰">🔒 里设定</button>
+        <button id="btn-export" class="btn btn-sm thread-only" title="导出 Markdown 战报">导出</button>
+        <button id="btn-theme" class="btn btn-sm" title="切换日间/夜间模式">◐</button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: 2ch Board Directory (板一覧 / 多串预览目录) -->
+    <section id="board-view" class="board-view hidden">
+      <div class="board-banner">
+        <div class="board-banner-top">
+          <div>
+            <h1 class="board-main-title">2ch 安价跑团告示板</h1>
+            <div class="board-subtitle" id="board-stats">加载中…</div>
+          </div>
+          <button id="btn-board-new" class="btn btn-primary">＋ 新建串</button>
+        </div>
+        <div class="board-filters">
+          <select id="board-filter-select" class="input-inline">
+            <option value="">全部版块</option>
+          </select>
+          <input id="board-search-input" type="text" class="input-inline" placeholder="搜索串标题 / 开篇内容…" />
+        </div>
+      </div>
+      <div id="board-thread-list" class="board-thread-list"></div>
+    </section>
+
+    <!-- VIEW 2: Thread Detail View -->
+    <div id="thread-view" class="thread-view">
+      <!-- Thread Title & Active Anka Banner -->
+      <section class="thread-header">
+        <div class="thread-meta-line">
+          <span id="board-name" class="board-name">VIP・安价跑团版</span>
+          <span id="post-count" class="post-count">0 レス</span>
+          <span id="mode-badge" class="mode-badge">路由加载中</span>
+          <span id="filter-chip" class="filter-chip hidden"></span>
+        </div>
+        <h1 id="thread-title" class="thread-title">加载中...</h1>
+        <div id="anka-banner" class="anka-banner hidden">
+          <div class="anka-banner-info">
+            <span class="anka-tag">📢 安价进行中</span>
+            <span id="anka-prompt-text"></span>
+            <span id="anka-target-text" class="anka-target"></span>
+          </div>
+          <button id="btn-resolve-anka" class="btn btn-sm btn-accent">🎯 结算安价</button>
+        </div>
+      </section>
+
+      <!-- Action Bar -->
+      <section id="agent-bar" class="agent-bar">
+        <button id="btn-summon-chumin" class="btn btn-agent" title="按「⚙️ API」中的路由分配自动追加一波串民回复">
+          💬 追加回复
+        </button>
+        <button id="btn-run-external" class="btn btn-agent-ext hidden" title="仅调用独立外部 API 静默生成一波回复，不打扰主对话">
+          🌐 仅外部API
+        </button>
+        <button id="btn-theater-modal" class="btn btn-sm" title="召唤 AI 按规范绘制 AA 小剧场（支持自主连续骰点推进战斗/剧情）">
+          🎭 绘小剧场
+        </button>
+        <button id="btn-batch-translate" class="btn btn-sm hidden" title="调用独立翻译提供商批量翻译尚未翻译的日文回复">
+          🈸 批量翻译
+        </button>
+        <label class="inline-label" style="margin-left:auto" title="开串、发帖、发起安价或投安科后自动按路由触发一波串民回复">
+          <input type="checkbox" id="chk-auto-reply" checked />
+          <span>发帖自动回复</span>
+        </label>
+      </section>
+
+      <!-- Pending Draft Banner (non-blocking notification) -->
+      <section id="draft-banner" class="anka-banner draft-banner hidden">
+        <div class="anka-banner-main">
+          <span class="anka-badge">📝 草稿箱</span>
+          <span id="draft-banner-text" class="anka-prompt"></span>
+        </div>
+        <div class="anka-banner-actions">
+          <button id="btn-open-draft" class="btn btn-sm btn-primary">打开草稿箱</button>
+          <button id="btn-banner-hide-draft" class="btn btn-sm" title="暂时收起提示（不删除草稿）">收起</button>
+        </div>
+      </section>
+
+      <!-- Main Posts Feed -->
+      <main id="posts-container" class="posts-container"></main>
+
+      <!-- Pagination & Jump Bar -->
+      <nav id="pagination-bar" class="pagination-bar hidden">
+        <div class="pagination-group">
+          <button id="btn-page-first" class="btn btn-sm" title="首页">«</button>
+          <button id="btn-page-prev" class="btn btn-sm" title="上一页">‹</button>
+          <span id="page-info" class="muted-text">1 / 1 页</span>
+          <button id="btn-page-next" class="btn btn-sm" title="下一页">›</button>
+          <button id="btn-page-last" class="btn btn-sm" title="末页">»</button>
+        </div>
+        <div class="pagination-group">
+          <input id="jump-input" type="text" class="input-inline input-jump" placeholder="#楼层 或 p页码" />
+          <button id="btn-jump-go" class="btn btn-sm">跳转</button>
+        </div>
+      </nav>
+
+      <!-- Bottom Unified Composer -->
+      <footer class="composer">
+        <div class="composer-tabs">
+          <button id="btn-open-aa" type="button" class="btn btn-sm" title="打开 AA 字符画库">🎨 AA</button>
+          <button id="btn-ins-dice" type="button" class="btn btn-sm" title="插入行内骰框 [标签, 1d100]（支持多个）">🎲 +骰框</button>
+          <button id="btn-ins-anko" type="button" class="btn btn-sm" title="插入标准化安科选项表 XML 模板">📋 +安科</button>
+          <button id="btn-ins-anka" type="button" class="btn btn-sm" title="插入标准化安价 XML 模板（指定楼层或自由抽楼）">📢 +安价</button>
+          <button id="btn-ins-vote" type="button" class="btn btn-sm" title="插入投票安价 XML 模板（固定选项，票多胜出）">🗳️ +投票</button>
+          <button id="btn-open-editor" type="button" class="btn btn-sm btn-accent" title="打开宽敞的独立文本编辑与预览窗口">⤢ 独立编辑</button>
+          <div class="composer-spacer"></div>
+          <label class="role-toggle" id="role-toggle-wrap" title="切换以导游身份或匿名串民马甲发帖">
+            <input type="checkbox" id="chk-anon-mask" />
+            <span>🎭 马甲</span>
+          </label>
+        </div>
+
+        <div id="mask-bar" class="mask-bar hidden">
+          <input id="mask-id-input" type="text" class="input-inline input-dice" maxlength="16" placeholder="马甲ID(留空默认)" />
+          <button id="btn-rand-mask-id" type="button" class="btn btn-sm" title="随机生成新马甲 ID">🎲 换新ID</button>
+          <input id="mask-name-input" type="text" class="input-inline input-label" placeholder="昵称(留空名无し)" />
+        </div>
+        <textarea id="post-input" rows="4" placeholder="输入正文… 支持 [标签, 1d100] 多骰、<anko> 选项表、<anka> 安价、>>楼层"></textarea>
+        <div class="composer-actions" style="justify-content:flex-end">
+          <span class="muted-text" style="margin-right:auto">Ctrl+Enter 发送</span>
+          <button id="btn-save-composer-draft" type="button" class="btn btn-sm" title="将当前发送框内容暂存到草稿箱">📥 存草稿</button>
+          <button id="btn-send-post" class="btn btn-primary">发送楼层</button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Secret DM Drawer (Per-Thread Lorebook + Secret Rolls) -->
+    <aside id="secret-drawer" class="drawer hidden">
+      <div class="drawer-header">
+        <div>
+          <strong>🔒 导游里设定资料库</strong>
+          <span id="secret-thread-title" class="secret-hint">当前主串 · 仅你与主模型可见</span>
+        </div>
+        <button id="btn-close-drawer" class="btn btn-sm">✕</button>
+      </div>
+      <div class="drawer-body">
+        <div class="drawer-row">
+          <input id="dm-doc-search" type="text" class="input-inline" placeholder="搜索本串档案标题/标签/正文…" />
+          <button id="btn-new-dm-doc" type="button" class="btn btn-sm btn-primary">＋ 新建档案</button>
+        </div>
+        <div id="dm-doc-tag-filter" class="doc-tag-bar"></div>
+        <div id="dm-docs-list" class="dm-docs-list"></div>
+
+        <div id="dm-doc-editor" class="dm-doc-editor">
+          <input id="dm-doc-edit-id" type="hidden" />
+          <div class="drawer-row">
+            <label class="section-label" id="dm-doc-editor-title">新建 / 编辑资料页</label>
+            <span id="dm-doc-status" class="muted-text"></span>
+          </div>
+          <input id="dm-doc-title" type="text" class="input-inline" placeholder="资料标题（自由命名，如：【角色】主角 / 世界观与魔导议会）" />
+          <input id="dm-doc-tags" type="text" class="input-inline" placeholder="分类标签（逗号分隔，可自由填写）" />
+          <div class="doc-suggest-tags" id="dm-doc-suggest-tags">
+            <span class="muted-text">建议标签：</span>
+            <button type="button" class="tag-pill" data-suggest-tag="角色">【角色】</button>
+            <button type="button" class="tag-pill" data-suggest-tag="世界观">【世界观】</button>
+            <button type="button" class="tag-pill" data-suggest-tag="势力">【势力】</button>
+            <button type="button" class="tag-pill" data-suggest-tag="物品">【物品】</button>
+            <button type="button" class="tag-pill" data-suggest-tag="伏笔">【伏笔】</button>
+            <button type="button" class="tag-pill" data-suggest-tag="数值">【数值】</button>
+          </div>
+          <textarea id="dm-doc-content" rows="7" placeholder="在此编写该资料页的详细设定、属性、秘密、人际关系…"></textarea>
+          <div class="drawer-row">
+            <button id="btn-del-dm-doc" type="button" class="btn btn-sm btn-danger hidden">🗑️ 删除档案</button>
+            <div style="margin-left:auto;display:flex;gap:6px">
+              <button id="btn-save-dm-doc" type="button" class="btn btn-sm btn-primary">💾 保存档案</button>
+            </div>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <details id="secret-quick-details">
+          <summary class="section-label" style="cursor:pointer">📖 公开前情提要 · 📝 速记 · 🎲 暗骰</summary>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+            <div class="drawer-row">
+              <label class="section-label">📖 公开前情提要（滑窗自动喂给串民）</label>
+              <button id="btn-refresh-recap" type="button" class="btn btn-sm">🔄 立即总结</button>
+            </div>
+            <div id="public-recap-box" class="muted-text" style="padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg-input);white-space:pre-wrap">暂无（满 20 楼后每滑出 15 楼自动滚动总结，或点右侧手动生成）</div>
+            <textarea id="dm-notes-input" rows="4" placeholder="临时大纲 / 杂项速记（与上方档案库独立）…"></textarea>
+            <div class="drawer-row">
+              <span id="notes-status" class="muted-text"></span>
+              <button id="btn-save-notes" class="btn btn-sm">保存速记</button>
+            </div>
+            <label class="section-label">🎲 导游暗骰（不写入公开串）</label>
+            <div class="drawer-row">
+              <input id="secret-dice-expr" type="text" class="input-inline input-dice" value="1d100" placeholder="1d100" />
+              <input id="secret-dice-label" type="text" class="input-inline" placeholder="暗检定说明" />
+              <button id="btn-roll-secret" class="btn btn-sm btn-secret">投暗骰</button>
+            </div>
+            <ul id="secret-rolls-list" class="secret-rolls-list"></ul>
+          </div>
+        </details>
+      </div>
+    </aside>
+
+    <!-- Standalone AI User Pool Drawer -->
+    <aside id="regulars-drawer" class="drawer hidden">
+      <div class="drawer-header regulars-drawer-header">
+        <div>
+          <strong>👥 版块 AI 用户池</strong>
+          <span class="secret-hint">匿名 ID 生态：跨串回帖、独立记忆，亦可开新串当导游</span>
+        </div>
+        <div style="display:flex;gap:4px">
+          <button id="btn-compress-memories" class="btn btn-sm" title="立即用默认外部 API 批量总结精简分串记忆">🗜 精简记忆</button>
+          <button id="btn-close-regulars" class="btn btn-sm">✕</button>
+        </div>
+      </div>
+      <div class="drawer-body">
+        <div class="drawer-row" style="flex-wrap:wrap;background:var(--bg-input);padding:5px 7px;border-radius:4px;border:1px solid var(--border)">
+          <span id="reg-pool-stats" class="muted-text">活跃 0 / 总计 0</span>
+          <label class="inline-label" style="margin-left:auto">上限 <input id="reg-max-pool" type="number" min="4" max="30" value="12" class="input-num" /></label>
+          <button id="btn-save-reg-cap" type="button" class="btn btn-sm">应用</button>
+          <button id="btn-prune-inactive-reg" type="button" class="btn btn-sm" title="清理所有未锁定的休眠 AI 用户">🧹 清休眠</button>
+        </div>
+        <div id="regulars-list" class="regulars-list"></div>
+
+        <details id="reg-editor-details" class="mlt-import-box">
+          <summary>＋ 新增 / 编辑 AI 用户</summary>
+          <div class="mlt-import-inner">
+            <input id="reg-edit-id" type="hidden" />
+            <div class="drawer-row">
+              <input id="reg-public-id" type="text" maxlength="12" class="input-inline" placeholder="2ch ID(留空自动生成)" />
+              <button id="btn-rand-reg-id" type="button" class="btn btn-sm" title="生成随机 8 位 ID">🎲</button>
+              <select id="reg-template" class="input-inline" title="选择性格模板（允许多个 ID 共用同一模板）"></select>
+            </div>
+            <textarea id="reg-archetype" rows="2" placeholder="性格与发言风格（选模板自动填充，也可自创）…"></textarea>
+            <input id="reg-keywords" type="text" class="input-full" placeholder="触发关键词（逗号分隔，如：伏笔,大失败,宝箱）" />
+            <div class="drawer-row">
+              <select id="reg-route-source" class="input-inline" title="该用户专属 API 路由"></select>
+              <select id="reg-route-native" class="input-inline hidden">
+                <option value="flash_lite">flash_lite (轻量)</option>
+                <option value="flash">flash (均衡)</option>
+                <option value="pro">pro (强推理)</option>
+                <option value="inherit">inherit (同主模型)</option>
+              </select>
+              <select id="reg-route-model-sel" class="input-inline hidden"></select>
+              <input id="reg-route-model" type="text" class="input-inline hidden" placeholder="输入自定义模型名" />
+            </div>
+            <div class="drawer-row">
+              <label class="inline-label"><input type="checkbox" id="reg-commonsense" /> 常识人保底</label>
+              <label class="inline-label">跨串% <input id="reg-cross" type="number" min="0" max="100" value="50" class="input-num" /></label>
+              <button id="btn-reset-regular" type="button" class="btn btn-sm" title="清空当前编辑表单">重置</button>
+              <button id="btn-save-regular" class="btn btn-sm btn-primary">保存</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </aside>
+
+    <!-- AA Library Drawer (AAMZ-style directory tree + preview list) -->
+    <aside id="aa-drawer" class="drawer drawer-wide hidden">
+      <div class="drawer-header aa-drawer-header">
+        <div>
+          <strong>🎨 AA 字符画库</strong>
+          <span class="secret-hint">仿 AAMZ 分类目录 · 公开站检索缓存 · .mlt/.ast 导入</span>
+        </div>
+        <button id="btn-close-aa" class="btn btn-sm">✕</button>
+      </div>
+      <div class="drawer-body aa-drawer-body">
+        <div class="drawer-row">
+          <input id="aa-search-input" type="text" class="input-inline" placeholder="搜索关键词（亚鲁欧/震惊/大成功/魔女…）" />
+          <button id="btn-aa-search-local" class="btn btn-sm">搜本地</button>
+          <button id="btn-aa-search-online" class="btn btn-sm btn-primary" title="从 AAMZ (aa.yaruyomi.com) 检索并按远程目录缓存到本地">🌐 搜公开站</button>
+        </div>
+        <input id="aa-speech-input" type="text" class="input-full" placeholder="可选：填入 AA 旁边的台词气泡（替换 {{speech}}）" />
+        <div class="aa-browser">
+          <div id="aa-tree" class="aa-tree-pane"></div>
+          <div id="aa-list" class="aa-list aa-items-pane"></div>
+        </div>
+
+        <details class="mlt-import-box">
+          <summary>📥 导入标准 .mlt / .ast 角色包</summary>
+          <div class="mlt-import-inner">
+            <input id="mlt-pack-name" type="text" class="input-full" placeholder="角色包名（如：迪亚哥）" />
+            <textarea id="mlt-content" rows="4" placeholder="粘贴 .mlt ([SPLIT]分隔) 或 .ast ([AA][表情名]) 内容…"></textarea>
+            <button id="btn-import-mlt" class="btn btn-sm btn-primary">解析并导入</button>
+          </div>
+        </details>
+      </div>
+    </aside>
+
+    <!-- Drafts Side Drawer (Non-blocking draft inbox) -->
+    <aside id="draft-drawer" class="drawer drawer-draft hidden">
+      <div class="drawer-header draft-drawer-header">
+        <div>
+          <strong>📝 草稿箱</strong>
+          <span id="draft-drawer-subtitle" class="secret-hint">暂存 AI 提交与个人草稿 · 可编辑、导入发送框或直接发布</span>
+        </div>
+        <div style="display:flex;gap:4px">
+          <button id="btn-draft-new" type="button" class="btn btn-sm" title="新建空白草稿">＋ 新建</button>
+          <button id="btn-draft-clear-all" type="button" class="btn btn-sm" title="清空全部草稿">🗑 清空</button>
+          <button id="btn-close-draft-drawer" type="button" class="btn btn-sm">✕</button>
+        </div>
+      </div>
+      <div class="drawer-body">
+        <div id="draft-list" class="draft-list"></div>
+
+        <div id="draft-editor-panel" class="dm-doc-editor">
+          <input id="draft-edit-id" type="hidden" />
+          <div class="drawer-row">
+            <label class="section-label" id="draft-editor-title">选择上方草稿编辑，或新建草稿</label>
+            <label class="inline-label">
+              <input type="checkbox" id="draft-is-mask" />
+              <span>🎭 马甲</span>
+            </label>
+          </div>
+          <div id="draft-mask-row" class="drawer-row hidden">
+            <input id="draft-mask-id" type="text" class="input-inline input-dice" maxlength="16" placeholder="马甲ID(留空默认)" />
+            <button id="btn-draft-rand-id" type="button" class="btn btn-sm">🎲 换新ID</button>
+            <input id="draft-mask-name" type="text" class="input-inline" placeholder="昵称(留空名无し)" />
+          </div>
+          <div class="drawer-row" style="justify-content:flex-start;flex-wrap:wrap">
+            <button id="btn-draft-ins-aa" type="button" class="btn btn-sm">🎨 AA</button>
+            <button id="btn-draft-ins-dice" type="button" class="btn btn-sm">🎲 +骰框</button>
+            <button id="btn-draft-ins-anko" type="button" class="btn btn-sm">📋 +安科</button>
+            <button id="btn-draft-ins-anka" type="button" class="btn btn-sm">📢 +安价</button>
+            <button id="btn-draft-ins-vote" type="button" class="btn btn-sm">🗳️ +投票</button>
+            <button id="btn-draft-open-editor" type="button" class="btn btn-sm btn-accent" style="margin-left:auto" title="在宽敞的独立编辑窗中编辑">⤢ 独立编辑</button>
+          </div>
+          <textarea id="draft-content" rows="8" placeholder="正文内容（双语模式下可写日文原文）… 支持 [标签, 1d100]、<anko>、<anka>、```aa"></textarea>
+          <details id="draft-tr-details">
+            <summary class="muted-text" style="cursor:pointer">🇨🇳 中文译文（双语模式可选 · 串民只看上方原文）</summary>
+            <textarea id="draft-translated-content" rows="5" style="margin-top:4px" placeholder="可选：填入中文译文（骰子/安科结果将自动与上方原文保持完全一致）…"></textarea>
+          </details>
+          <div class="drawer-row" style="flex-wrap:wrap">
+            <button id="btn-save-draft-edit" type="button" class="btn btn-sm">💾 保存</button>
+            <button id="btn-import-draft-composer" type="button" class="btn btn-sm" title="导入到底部发送框">📥 导入发送框</button>
+            <button id="btn-discard-draft" type="button" class="btn btn-sm btn-danger">🗑 删除</button>
+            <div style="margin-left:auto;display:flex;gap:4px">
+              <button id="btn-confirm-draft" type="button" class="btn btn-sm btn-primary">✅ 发布</button>
+              <button id="btn-confirm-draft-wave" type="button" class="btn btn-sm btn-agent-ext hidden">🚀 发布并盖楼</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Provider Registry & Routing Modal -->
+    <div id="modal-llm" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <strong>⚙️ API 提供商与功能路由</strong>
+          <button id="btn-close-llm" class="btn btn-sm">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="section-label">1. 功能路由分配（每个路由可独立选择不同提供商与模型）</label>
+
+          <div class="drawer-row">
+            <span class="muted-text" style="min-width:68px">默认常驻</span>
+            <select id="route-reg-source" class="input-inline"></select>
+            <select id="route-reg-native" class="input-inline hidden">
+              <option value="flash_lite">flash_lite (轻量)</option>
+              <option value="flash">flash (均衡)</option>
+              <option value="pro">pro (强推理)</option>
+              <option value="inherit">inherit (同主模型)</option>
+            </select>
+            <select id="route-reg-model-sel" class="input-inline hidden"></select>
+            <input id="route-reg-model" type="text" class="input-inline hidden" placeholder="输入模型名" />
+          </div>
+
+          <div class="drawer-row">
+            <span class="muted-text" style="min-width:68px">默认路人</span>
+            <select id="route-crowd-source" class="input-inline"></select>
+            <select id="route-crowd-native" class="input-inline hidden">
+              <option value="flash_lite">flash_lite (轻量)</option>
+              <option value="flash">flash (均衡)</option>
+              <option value="pro">pro (强推理)</option>
+              <option value="inherit">inherit (同主模型)</option>
+            </select>
+            <select id="route-crowd-model-sel" class="input-inline hidden"></select>
+            <input id="route-crowd-model" type="text" class="input-inline hidden" placeholder="输入模型名" />
+          </div>
+
+          <div class="drawer-row">
+            <span class="muted-text" style="min-width:68px">429降级</span>
+            <select id="route-fallback-source" class="input-inline"></select>
+            <select id="route-fallback-model-sel" class="input-inline hidden"></select>
+            <input id="route-fallback-model" type="text" class="input-inline hidden" placeholder="降级模型名" />
+          </div>
+
+          <div class="drawer-row" title="切换串民的语言与匿名版社区风格">
+            <span class="muted-text" style="min-width:68px">串民语风</span>
+            <select id="route-lang-mode" class="input-inline">
+              <option value="zh_board">🇨🇳 纯中文模式（A岛 / X岛 / B岛 / 贴吧风）</option>
+              <option value="ja_2ch">🇯🇵 日文 2ch 原生 + 独立翻译</option>
+            </select>
+          </div>
+
+          <div class="drawer-row" title="为「🌐 仅外部API」按钮单独指定提供商与模型（不打扰主对话）">
+            <span class="muted-text" style="min-width:68px">独立外API</span>
+            <select id="route-quick-ext-source" class="input-inline"></select>
+            <select id="route-quick-ext-model-sel" class="input-inline hidden"></select>
+            <input id="route-quick-ext-model" type="text" class="input-inline hidden" placeholder="输入模型名" />
+          </div>
+
+          <div class="drawer-row" title="日文 2ch 模式下，统一调用此提供商批量翻译所有串民日文回复">
+            <span class="muted-text" style="min-width:68px">独立翻译</span>
+            <select id="route-translator-source" class="input-inline"></select>
+            <select id="route-translator-model-sel" class="input-inline hidden"></select>
+            <input id="route-translator-model" type="text" class="input-inline hidden" placeholder="翻译模型名" />
+          </div>
+
+          <div class="drawer-row">
+            <label class="inline-label">原生上限(1-3) <input id="llm-max-native" type="number" min="1" max="3" value="3" class="input-num" /></label>
+            <label class="inline-label">每轮常驻(1-6) <input id="llm-max-reg" type="number" min="1" max="6" value="4" class="input-num" /></label>
+            <label class="inline-label"><input type="checkbox" id="llm-crowd-batch" checked /> 批量路人</label>
+          </div>
+
+          <div class="drawer-row" style="justify-content:flex-end">
+            <button id="btn-save-routing" class="btn btn-sm btn-primary">💾 保存路由分配</button>
+          </div>
+
+          <hr class="divider" />
+
+          <label class="section-label">2. 已登记的外部 API 提供商（仅配置连接凭证与拉取模型，在上方路由选择具体模型）</label>
+          <div id="providers-list" class="regulars-list"></div>
+
+          <details id="prov-editor-details" class="mlt-import-box">
+            <summary>＋ 新增 / 编辑 API 提供商</summary>
+            <div class="mlt-import-inner">
+              <input id="prov-edit-id" type="hidden" />
+              <div class="drawer-row">
+                <input id="prov-name" type="text" class="input-inline" placeholder="名称（如：DeepSeek / OpenRouter / Vertex）" />
+                <select id="prov-type" class="input-inline">
+                  <option value="openai">OpenAI 兼容（第三方/中转/本地）</option>
+                  <option value="gemini">Google AI Studio (Gemini)</option>
+                  <option value="vertex">Google Vertex AI (JSON 认证)</option>
+                  <option value="anthropic">Anthropic 兼容</option>
+                </select>
+              </div>
+              <input id="prov-baseurl" type="text" class="input-full" placeholder="Base URL（如 https://api.deepseek.com/v1）" />
+              <input id="prov-apikey" type="password" class="input-full" placeholder="API Key（编辑时留空保持原值）" />
+
+              <!-- Vertex AI Service Account JSON Auth -->
+              <div id="prov-vertex-box" class="hidden" style="display:flex;flex-direction:column;gap:6px;padding:6px 8px;border:1px dashed var(--border);border-radius:4px">
+                <div class="drawer-row">
+                  <input id="prov-vertex-project" type="text" class="input-inline" placeholder="GCP Project ID（留空自动取 JSON）" />
+                  <input id="prov-vertex-location" type="text" list="vertex-locations-dl" class="input-inline" value="global" placeholder="Location（如 global / us-central1）" />
+                  <datalist id="vertex-locations-dl">
+                    <option value="global"></option>
+                    <option value="us-central1"></option>
+                    <option value="us-east4"></option>
+                    <option value="asia-northeast1"></option>
+                    <option value="asia-southeast1"></option>
+                    <option value="europe-west4"></option>
+                  </datalist>
+                </div>
+                <textarea id="prov-vertex-json" rows="3" placeholder="粘贴 Google Cloud Service Account JSON 密钥内容（编辑时留空保持原值）…"></textarea>
+                <div class="drawer-row" style="justify-content:space-between;align-items:center">
+                  <span id="prov-vertex-hint" class="muted-text">支持标准服务账号 JSON（自动 RS256 换取 OAuth2 Token）</span>
+                  <label class="btn btn-sm" style="cursor:pointer">
+                    📂 导入 JSON
+                    <input id="prov-vertex-file" type="file" accept=".json,application/json" style="display:none" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="drawer-row" style="justify-content:space-between;align-items:center">
+                <label class="inline-label">默认温度 <input id="prov-temp" type="number" step="0.1" min="0.1" max="1.5" value="0.9" class="input-num" /></label>
+                <button id="btn-probe-prov-models" type="button" class="btn btn-sm" title="在线拉取该提供商的可用模型，保存后可在路由分配中选择">🔄 预拉取模型列表</button>
+              </div>
+              <div id="prov-probe-status" class="muted-text"></div>
+              <div id="prov-key-hint" class="muted-text"></div>
+              <div class="drawer-row" style="justify-content:flex-end">
+                <button id="btn-reset-prov-form" type="button" class="btn btn-sm">清空</button>
+                <button id="btn-save-provider" type="button" class="btn btn-sm btn-primary">保存提供商</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+
+    <!-- New Thread Modal (Dual Mode: Human DM vs Standalone AI DM) -->
+    <div id="modal-new-thread" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <strong>新建 2ch 跑团 / 安价串</strong>
+          <button id="btn-close-new-modal" class="btn btn-sm">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="drawer-row" style="background:var(--bg-input);padding:6px 8px;border-radius:4px;border:1px solid var(--border)">
+            <label class="inline-label" style="cursor:pointer">
+              <input type="radio" name="new-owner-mode" id="new-mode-human" value="human_dm" checked />
+              <span><strong>✍️ 真人当导游</strong>（与对话协力）</span>
+            </label>
+            <label class="inline-label" style="cursor:pointer">
+              <input type="radio" name="new-owner-mode" id="new-mode-ai" value="ai_dm" />
+              <span><strong>🤖 AI 独立当导游</strong>（我当串民）</span>
+            </label>
+          </div>
+
+          <div class="drawer-row">
+            <input id="new-board" type="text" class="input-inline" value="VIP・安价跑团版" placeholder="版块名" />
+            <input id="new-dm-name" type="text" class="input-inline" value="导游" placeholder="导游名" />
+          </div>
+
+          <!-- Human DM fields -->
+          <div id="new-human-section" style="display:flex;flex-direction:column;gap:6px">
+            <input id="new-title" type="text" class="input-full" placeholder="串标题（例：【安价】在异世界开拉面馆的我）" />
+            <textarea id="new-opening" rows="4" placeholder="1楼开篇正文…"></textarea>
+            <textarea id="new-dm-notes" rows="3" placeholder="导游里设定（可选，串民不可见）…"></textarea>
+          </div>
+
+          <!-- Standalone AI DM fields -->
+          <div id="new-ai-section" class="hidden" style="display:flex;flex-direction:column;gap:7px">
+            <div class="drawer-row">
+              <span class="muted-text" style="min-width:74px">AI 导游用户</span>
+              <select id="new-ai-owner" class="input-inline" title="可新建随机 AI 用户（将加入版块 AI 用户池并去其他串互动），或直接请现有常驻串民晋升当导游！">
+                <option value="">🎲 新建随机 AI 用户（自动加入常驻池）</option>
+              </select>
+            </div>
+            <div class="drawer-row">
+              <label class="inline-label" style="cursor:pointer">
+                <input type="radio" name="new-ai-seed" id="new-ai-seed-guided" value="guided" checked />
+                <span>🎯 指定标题 / 玩法摘要（AI 自动补足细节）</span>
+              </label>
+              <label class="inline-label" style="cursor:pointer">
+                <input type="radio" name="new-ai-seed" id="new-ai-seed-random" value="random" />
+                <span>🎲 完全随机盲盒</span>
+              </label>
+            </div>
+            <div id="new-ai-guided-fields" style="display:flex;flex-direction:column;gap:6px">
+              <input id="new-ai-title" type="text" class="input-full" placeholder="可选：串标题（留空由 AI 导游拟定）" />
+              <textarea id="new-ai-concept" rows="4" placeholder="输入核心玩法/世界观摘要（例：在赛博朋克世界开黑诊所的安科团，每周接诊安价病人并骰手术结果）…&#10;AI 导游将自动判断并依托 2ch 常见机制补足规则、初始设定与 1 楼开篇！"></textarea>
+            </div>
+            <div id="new-ai-random-hint" class="muted-text hidden" style="padding:6px 8px;border:1px dashed var(--border);border-radius:4px">
+              🎲 盲盒模式：AI 导游将独立创建专属 Antigravity 对话，自行随机决定题材、主角代理 AA、2ch 玩法机制与世界观，并直接发出 1 楼开篇！
+            </div>
+            <div class="drawer-row">
+              <span class="muted-text">导游模型</span>
+              <select id="new-ai-model" class="input-inline">
+                <option value="pro">pro（强推理/推荐）</option>
+                <option value="flash">flash（均衡高速）</option>
+                <option value="flash_lite">flash_lite（轻量）</option>
+              </select>
+              <label class="inline-label">满 <input id="new-ai-wake" type="number" min="1" max="20" value="4" class="input-num" /> 楼唤醒</label>
+              <label class="inline-label">连推 <input id="new-ai-max-turns" type="number" min="1" max="30" value="5" class="input-num" /> 幕</label>
+            </div>
+            <div class="muted-text">🎭 创建后你将自动以<strong>串民身份</strong>进入该串（里设定默认隐藏防剧透），可随时跟帖吐槽、抢安价、投票互动！</div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-confirm-new-thread" class="btn btn-primary">创建并开串</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Export Modal -->
+    <div id="modal-export" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <strong>导出战报 (Markdown)</strong>
+          <button id="btn-close-export" class="btn btn-sm">✕</button>
+        </div>
+        <div class="modal-body">
+          <textarea id="export-textarea" rows="12" readonly></textarea>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-copy-export" class="btn btn-primary">复制到剪贴板</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Dedicated Full Text / AA Editor Modal -->
+    <div id="modal-editor" class="modal hidden">
+      <div class="modal-card modal-editor-card">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:8px">
+            <strong id="editor-modal-title">✍️ 独立文本编辑器</strong>
+            <span id="editor-source-badge" class="reg-chip hidden"></span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button id="btn-editor-preview-toggle" type="button" class="btn btn-sm" title="切换实时排版预览（支持 AA 渲染）">👁 实时预览</button>
+            <button id="btn-close-editor" type="button" class="btn btn-sm" title="关闭并同步回原处">✕</button>
+          </div>
+        </div>
+        <div class="modal-body editor-modal-body">
+          <div class="drawer-row" style="justify-content:flex-start;flex-wrap:wrap">
+            <button id="btn-ed-aa" type="button" class="btn btn-sm">🎨 插入 AA</button>
+            <button id="btn-ed-dice" type="button" class="btn btn-sm">🎲 +骰框</button>
+            <button id="btn-ed-anko" type="button" class="btn btn-sm">📋 +安科</button>
+            <button id="btn-ed-anka" type="button" class="btn btn-sm">📢 +安价</button>
+            <button id="btn-ed-vote" type="button" class="btn btn-sm">🗳️ +投票</button>
+            <label class="inline-label" style="margin-left:auto">
+              <input type="checkbox" id="editor-is-mask" />
+              <span>🎭 马甲发帖</span>
+            </label>
+          </div>
+          <div id="editor-mask-row" class="drawer-row hidden">
+            <input id="editor-mask-id" type="text" class="input-inline input-dice" maxlength="16" placeholder="马甲ID(留空默认)" />
+            <button id="btn-editor-rand-id" type="button" class="btn btn-sm">🎲 换新ID</button>
+            <input id="editor-mask-name" type="text" class="input-inline" placeholder="昵称(留空名无し)" />
+          </div>
+          <div class="editor-workspace">
+            <textarea id="editor-textarea" class="editor-textarea" placeholder="宽敞的写作与 AA 排版空间…&#10;支持 ```aa 代码块、[标签, 1d100] 多骰、<anko> 安科表、<anka> 安价、>>楼层"></textarea>
+            <div id="editor-preview" class="editor-preview hidden"></div>
+          </div>
+        </div>
+        <div class="modal-footer" style="flex-wrap:wrap">
+          <span class="muted-text" style="margin-right:auto">Ctrl+Enter 直接发布 · 字数: <span id="editor-char-count">0</span></span>
+          <button id="btn-editor-save-draft" type="button" class="btn btn-sm">📥 存到草稿箱</button>
+          <button id="btn-editor-sync-composer" type="button" class="btn btn-sm">📋 同步到发送框</button>
+          <button id="btn-editor-publish" type="button" class="btn btn-primary">🚀 直接发布楼层</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- AA Theater Generator Modal -->
+    <div id="modal-theater" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <strong>🎭 绘制 AA 小剧场</strong>
+          <button id="btn-close-theater" type="button" class="btn btn-sm">✕</button>
+        </div>
+        <div class="modal-body">
+          <textarea id="theater-prompt-input" rows="4" placeholder="简述本幕剧场主题、出场角色或想演的情节（留空则自动承接最新楼层/刚结算的安科安价）…"></textarea>
+          <label class="inline-label" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg-input)">
+            <input type="checkbox" id="theater-autonomous-chk" checked />
+            <span><strong>⚡ 允许剧场内自主骰点持续推进</strong>（战斗/探索/交涉等连续戏份自动调真随机骰一气呵成，遇致命危机或重大转折自动刹车）</span>
+          </label>
+          <div class="muted-text">提示：AI 将自动调用 <code>get_theater_brief</code> 与本地/AAMZ AA 库，遵守当前语风（中文 / 日文双语）并推送到草稿箱供你确认。</div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-cancel-theater" type="button" class="btn btn-sm">取消</button>
+          <button id="btn-submit-theater" type="button" class="btn btn-primary">🎭 开始绘制小剧场</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pure AI DM (Auto-DM) Modal -->
+    <div id="modal-autodm" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <strong>🤖 纯 AI 导游模式（自动连载 / 对话绑定）</strong>
+          <button id="btn-close-autodm" type="button" class="btn btn-sm">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="drawer-row" style="background:var(--bg-input);padding:7px 9px;border-radius:4px;border:1px solid var(--border)">
+            <label class="inline-label">
+              <input type="checkbox" id="autodm-enabled" />
+              <strong>启用事件自动唤醒 AI 导游</strong>
+            </label>
+            <span id="autodm-turn-badge" class="reg-chip">已连推 0 / 5 幕</span>
+          </div>
+
+          <div class="drawer-row">
+            <span class="muted-text" style="min-width:74px">发布方式</span>
+            <select id="autodm-publish-mode" class="input-inline">
+              <option value="draft">📝 推至草稿箱（半自动审稿）</option>
+              <option value="direct">🚀 直接发布楼层（全自动连载）</option>
+            </select>
+          </div>
+
+          <div class="drawer-row">
+            <label class="inline-label">串民满 <input id="autodm-wake-replies" type="number" min="1" max="20" value="4" class="input-num" /> 楼唤醒</label>
+            <label class="inline-label">最多连推 <input id="autodm-max-turns" type="number" min="1" max="30" value="5" class="input-num" /> 幕</label>
+            <button id="btn-autodm-reset-turns" type="button" class="btn btn-sm" title="重置连续推演计数器">🔄 重置计数</button>
+          </div>
+
+          <div class="drawer-row" style="flex-wrap:wrap">
+            <label class="inline-label"><input type="checkbox" id="autodm-wake-anka" checked /> 安价撞线 / 投票达标自动唤醒</label>
+            <label class="inline-label"><input type="checkbox" id="autodm-auto-theater" checked /> 允许剧场内自主连续骰点</label>
+          </div>
+
+          <hr class="divider" />
+          <label class="section-label">Antigravity 专属导游对话绑定</label>
+          <div id="autodm-bound-info" class="muted-text" style="padding:5px 7px;border:1px solid var(--border);border-radius:4px;background:var(--bg-input)">
+            当前未绑定独立对话（将唤醒当前打开面板的对话）
+          </div>
+          <div class="drawer-row">
+            <span class="muted-text" style="min-width:74px">新对话模型</span>
+            <select id="autodm-model" class="input-inline">
+              <option value="pro">pro（强推理/推荐导游）</option>
+              <option value="flash">flash（均衡高速）</option>
+              <option value="flash_lite">flash_lite（轻量省额）</option>
+            </select>
+          </div>
+          <div class="drawer-row" style="flex-wrap:wrap">
+            <button id="btn-autodm-create-conv" type="button" class="btn btn-sm btn-accent">✨ 创建专属导游新对话</button>
+            <button id="btn-autodm-rotate-conv" type="button" class="btn btn-sm" title="先保存 checkpoint 再开干净新对话续跑，防爆上下文">🔄 换新对话续跑</button>
+            <button id="btn-autodm-step-now" type="button" class="btn btn-sm btn-primary" style="margin-left:auto">▶ 立即催更一幕</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-save-autodm" type="button" class="btn btn-primary">💾 保存纯 AI 导游设置</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Account Switcher & Manager Modal (2ch Account-Bound Ownership) -->
+    <div id="modal-account" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <strong>👤 2ch 账号管理与切换</strong>
+          <button id="btn-close-account" type="button" class="btn btn-sm">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="muted-text">每个串均绑定到创建者的<strong>账号 ID</strong>：只有串主本人可见里设定/草稿箱并以导游身份发帖；其他真人账号或进入 AI 导游串时，自动以普通 2ch 串民身份参与讨论（为未来多真人服务器预留架构）。</div>
+          <div id="accounts-list" class="regulars-list"></div>
+          <hr class="divider" />
+          <label class="section-label">＋ 新增真人账号（用于本地多账号联机体验）</label>
+          <div class="drawer-row">
+            <input id="acc-new-handle" type="text" class="input-inline" maxlength="24" placeholder="新账号昵称（如：玩家2 / 路人甲）" />
+            <input id="acc-new-trip" type="text" class="input-inline" maxlength="24" placeholder="トリップ种子（可选）" />
+            <button id="btn-create-account" type="button" class="btn btn-sm btn-primary">创建并切换</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Hover Anchor Preview Popover -->
+    <div id="anchor-popover" class="anchor-popover hidden"></div>
+    <!-- Toast -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script>
+/* __INLINE_JS__ */
+  </script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.log
+*.tmp
+.env
+.env.*
+store.json
+llm_config.json
+custom_aa.json
+yaruyomi_index.json
+.DS_Store
+Thumbs.db

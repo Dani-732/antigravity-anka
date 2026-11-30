@@ -1,0 +1,31 @@
+{
+  "name": "anka-2ch",
+  "version": "0.4.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "2ch/5ch-style TRPG & Anka/Anko simulator MCP App plugin for Antigravity with strict cognitive isolation",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Dani-732/antigravity-anka.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:server": "esbuild src/server.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/server.mjs --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
+    "build:ui": "node scripts/build-ui.mjs",
+    "build": "npm run build:ui && npm run build:server",
+    "install-plugin": "node scripts/install-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
